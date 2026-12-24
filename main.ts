@@ -25,27 +25,41 @@ interface Order {
 
 runBars({
   async onBatch(state, batch) {
-    try {
-      if (state.warmingUp) return [] as Order[];
+try {
+        // helper to find price scale for a symbol
+        const priceScale = (sym: string): number => {
+          const info = state.hello.symbols.find((s) => s.symbol === sym);
+          return info ? info.price_scale : 0;
+        };
 
-      // helper to find price scale for a symbol
-      const priceScale = (sym: string): number => {
-        const info = state.hello.symbols.find((s) => s.symbol === sym);
-        return info ? info.price_scale : 0;
-      };
+        // update history with current closes
+        for (const bar of batch.bars) {
+          const scale = priceScale(bar.symbol);
+          const close = Number(bar.c) / 10 ** scale;
+          const arr = history.get(bar.symbol) ?? [];
+          arr.push(close);
+          if (arr.length > 100) arr.shift();
+          history.set(bar.symbol, arr);
+        }
 
-      // update history with current closes
-      for (const bar of batch.bars) {
-        const scale = priceScale(bar.symbol);
-        const close = Number(bar.c) / 10 ** scale;
-        const arr = history.get(bar.symbol) ?? [];
-        arr.push(close);
-        if (arr.length > 100) arr.shift();
-        history.set(bar.symbol, arr);
-      }
+        if (state.warmingUp) return [] as Order[];
 
-      // Only rebalance on specific bars
-      if (state.seq < 5 || (state.seq - 5) % 6 !== 0) return [] as Order[];
+        // ----- Stop‑loss check (applies every batch) -----
+        const slOrders: Order[] = [];
+        for (const [sym, pos] of state.positions.entries()) {
+          const curValue = state.value(sym, pos.qty);
+          if (curValue * 100n < pos.cost * 92n) {
+            slOrders.push({ side: "sell", symbol: sym, qty: pos.qty, max_slippage_bps: 500 });
+          }
+        }
+        if (slOrders.length > 0) {
+          const maxOrders = state.hello.caps.max_orders_per_bar;
+          return slOrders.slice(0, maxOrders) as Order[];
+        }
+
+        // Only rebalance on specific bars
+        if (state.seq < 5 || (state.seq - 5) % 6 !== 0) return [] as Order[];
+
 
       // ----- Scoring -----
       const scores: { symbol: string; score: number }[] = [];
